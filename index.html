@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>人文学論文検索 (CiNii & OpenAlex)</title>
+    <style>
+        :root {
+            --bg-color: #f4f4f9;
+            --card-bg: #ffffff;
+            --primary: #2c3e50;
+            --accent-cinii: #005c97;
+            /* CiNii Blue */
+            --accent-alex: #e67e22;
+            /* OpenAlex Orange */
+        }
+
+        body {
+            font-family: "Helvetica Neue", Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: var(--bg-color);
+            color: #333;
+        }
+
+        h1 {
+            text-align: center;
+            color: var(--primary);
+            margin-bottom: 20px;
+        }
+
+        /* 検索ボックス周り */
+        .search-container {
+            max-width: 600px;
+            margin: 0 auto 30px;
+            display: flex;
+            gap: 10px;
+        }
+
+        input[type="text"] {
+            flex-grow: 1;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 16px;
+        }
+
+        button {
+            padding: 12px 24px;
+            background-color: var(--primary);
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: background 0.3s;
+        }
+
+        button:hover {
+            background-color: #34495e;
+        }
+
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+
+        /* 結果表示エリア（2カラム） */
+        .results-wrapper {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        @media (max-width: 768px) {
+            .results-wrapper {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .column {
+            background: #eee;
+            padding: 15px;
+            border-radius: 8px;
+            min-height: 200px;
+        }
+
+        .column h2 {
+            margin-top: 0;
+            border-bottom: 2px solid #ccc;
+            padding-bottom: 10px;
+            font-size: 1.2rem;
+        }
+
+        /* 論文カード */
+        .paper-card {
+            background: var(--card-bg);
+            padding: 15px;
+            margin-bottom: 15px;
+            border-radius: 6px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+            transition: transform 0.2s;
+        }
+
+        .paper-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+        }
+
+        .paper-title {
+            font-weight: bold;
+            font-size: 1.1rem;
+            margin-bottom: 5px;
+            display: block;
+            text-decoration: none;
+            color: #2c3e50;
+        }
+
+        .paper-title:hover {
+            text-decoration: underline;
+        }
+
+        .meta-info {
+            font-size: 0.9rem;
+            color: #666;
+            margin-bottom: 8px;
+        }
+
+        /* バッジ */
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            color: white;
+            margin-right: 5px;
+            vertical-align: middle;
+        }
+
+        .badge.cinii {
+            background-color: var(--accent-cinii);
+        }
+
+        .badge.alex {
+            background-color: var(--accent-alex);
+        }
+
+        .loader {
+            text-align: center;
+            padding: 20px;
+            color: #666;
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>人文学論文サーチャー</h1>
+
+    <div class="search-container">
+        <input type="text" id="searchInput" placeholder="検索ワード (例: 平安文学, digital humanities)"
+            onkeypress="if(event.key === 'Enter') searchPapers()">
+        <button onclick="searchPapers()" id="searchBtn">検索</button>
+    </div>
+
+    <div class="results-wrapper">
+        <div class="column" id="col-relevance">
+            <h2>🎯 関連度順 (Relevance)</h2>
+            <div id="loader-rel" class="loader">検索中...</div>
+            <div id="list-rel"></div>
+        </div>
+
+        <div class="column" id="col-newest">
+            <h2>📅 新着順 (1ヶ月以内)</h2>
+            <div id="loader-new" class="loader">検索中...</div>
+            <div id="list-new"></div>
+        </div>
+    </div>
+
+    <script>
+        // 設定
+        const ONE_MONTH_AGO = new Date();
+        ONE_MONTH_AGO.setMonth(ONE_MONTH_AGO.getMonth() - 1);
+
+        async function searchPapers() {
+            const query = document.getElementById('searchInput').value.trim();
+            if (!query) return;
+
+            // UIのリセット
+            document.getElementById('list-rel').innerHTML = '';
+            document.getElementById('list-new').innerHTML = '';
+            document.getElementById('loader-rel').style.display = 'block';
+            document.getElementById('loader-new').style.display = 'block';
+            document.getElementById('searchBtn').disabled = true;
+
+            try {
+                // 並行して全データを取得
+                await Promise.all([
+                    fetchRelevance(query),
+                    fetchNewest(query)
+                ]);
+            } catch (error) {
+                console.error(error);
+                alert("エラーが発生しました。コンソールを確認してください。");
+            } finally {
+                document.getElementById('loader-rel').style.display = 'none';
+                document.getElementById('loader-new').style.display = 'none';
+                document.getElementById('searchBtn').disabled = false;
+            }
+        }
+
+        // --- 1. 関連度順の取得フロー ---
+        async function fetchRelevance(query) {
+            // OpenAlex (関連度順)
+            const alexUrl = `https://api.openalex.org/works?search=${encodeURIComponent(query)}&sort=relevance_score:desc&per_page=10`;
+
+            // CiNii (デフォルトが関連度順)
+            const ciniiUrl = `https://cir.nii.ac.jp/opensearch/all?q=${encodeURIComponent(query)}&format=json&count=10&sortorder=1`; // sortorder=1: 関連度
+
+            const [alexData, ciniiData] = await Promise.all([
+                fetch(alexUrl).then(r => r.json()).catch(() => ({ results: [] })),
+                fetch(ciniiUrl).then(r => r.json()).catch(() => ({ items: [] }))
+            ]);
+
+            // データの整形
+            const alexResults = (alexData.results || []).map(item => formatOpenAlex(item));
+            const ciniiResults = (ciniiData.items || []).map(item => formatCiNii(item));
+
+            // 簡易的に交互にマージ（厳密なスコア比較は難しいため）
+            const merged = mergeLists(ciniiResults, alexResults);
+            renderList('list-rel', merged);
+        }
+
+        // --- 2. 新着順（1ヶ月以内）の取得フロー ---
+        async function fetchNewest(query) {
+            const todayStr = new Date().toISOString().split('T')[0];
+            const lastMonthStr = ONE_MONTH_AGO.toISOString().split('T')[0];
+
+            // OpenAlex (日付指定フィルタ)
+            const alexUrl = `https://api.openalex.org/works?search=${encodeURIComponent(query)}&filter=from_publication_date:${lastMonthStr}&sort=publication_date:desc&per_page=10`;
+
+            // CiNii (日付順で取得し、後でクライアント側でフィルタ)
+            // CiNii APIには明確な「日付範囲指定」がないため、新着順で20件とってフィルタする
+            const ciniiUrl = `https://cir.nii.ac.jp/opensearch/all?q=${encodeURIComponent(query)}&format=json&count=20&sortorder=0`; // sortorder=0: 新しい順
+
+            const [alexData, ciniiData] = await Promise.all([
+                fetch(alexUrl).then(r => r.json()).catch(() => ({ results: [] })),
+                fetch(ciniiUrl).then(r => r.json()).catch(() => ({ items: [] }))
+            ]);
+
+            // OpenAlexはAPI側でフィルタ済み
+            const alexResults = (alexData.results || []).map(item => formatOpenAlex(item));
+
+            // CiNiiはここでフィルタリング (APIが返した日付と比較)
+            const ciniiRaw = ciniiData.items || [];
+            const ciniiResults = ciniiRaw.filter(item => {
+                const dateStr = item["prism:publicationDate"];
+                if (!dateStr) return false;
+                const pubDate = new Date(dateStr);
+                return pubDate >= ONE_MONTH_AGO; // 1ヶ月以内か判定
+            }).map(item => formatCiNii(item));
+
+            // 日付順にソートしてマージ
+            const merged = [...ciniiResults, ...alexResults].sort((a, b) => new Date(b.date) - new Date(a.date));
+
+            if (merged.length === 0) {
+                document.getElementById('list-new').innerHTML = '<p style="color:#666">直近1ヶ月以内の論文は見つかりませんでした。</p>';
+            } else {
+                renderList('list-new', merged);
+            }
+        }
+
+        // --- ヘルパー関数: データ整形 ---
+
+        function formatOpenAlex(item) {
+            const author = item.authorships && item.authorships.length > 0
+                ? item.authorships[0].author.display_name + (item.authorships.length > 1 ? " et al." : "")
+                : "Unknown Author";
+
+            return {
+                source: 'OpenAlex',
+                title: item.title,
+                url: item.doi || item.id, // DOIがあればDOI、なければID
+                author: author,
+                date: item.publication_date,
+                year: item.publication_year,
+                cssClass: 'alex'
+            };
+        }
+
+        function formatCiNii(item) {
+            // CiNiiのJSONレスポンス構造に合わせる
+            let creators = item["dc:creator"];
+            if (Array.isArray(creators)) creators = creators.join(", ");
+
+            return {
+                source: 'CiNii',
+                title: item.title,
+                url: item["@id"] || item.link["@id"],
+                author: creators || "著者不明",
+                date: item["prism:publicationDate"] || "不明", // YYYY-MM-DD形式
+                year: item["prism:publicationDate"] ? item["prism:publicationDate"].substring(0, 4) : "",
+                cssClass: 'cinii'
+            };
+        }
+
+        // 2つのリストを交互に混ぜる関数 (関連度用)
+        function mergeLists(arr1, arr2) {
+            const result = [];
+            const maxLength = Math.max(arr1.length, arr2.length);
+            for (let i = 0; i < maxLength; i++) {
+                if (i < arr1.length) result.push(arr1[i]);
+                if (i < arr2.length) result.push(arr2[i]);
+            }
+            return result;
+        }
+
+        // 描画関数
+        function renderList(elementId, items) {
+            const container = document.getElementById(elementId);
+            items.forEach(item => {
+                const card = document.createElement('div');
+                card.className = 'paper-card';
+                card.innerHTML = `
+                    <a href="${item.url}" target="_blank" class="paper-title">${item.title}</a>
+                    <div class="meta-info">
+                        <span class="badge ${item.cssClass}">${item.source}</span>
+                        <span>${item.date}</span> | <span>${item.author}</span>
+                    </div>
+                `;
+                container.appendChild(card);
+            });
+        }
+    </script>
+</body>
+
+</html>
